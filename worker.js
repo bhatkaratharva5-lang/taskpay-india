@@ -36,8 +36,8 @@ export default {
           .bind(email.toLowerCase(), code, expiresAt)
           .run();
 
-                if (!env.RESEND_API_KEY) {
-          return json({ error: "Email service not configured (RESEND_API_KEY missing)" }, 500);
+                        if (!env.RESEND_API_KEY) {
+          return json({ error: "RESEND_API_KEY secret is missing in Cloudflare" }, 500);
         }
 
         const emailRes = await fetch("https://api.resend.com/emails", {
@@ -56,7 +56,7 @@ export default {
 
         if (!emailRes.ok) {
           const errText = await emailRes.text();
-          return json({ error: "Failed to send email: " + errText }, 500);
+          return json({ error: "Resend error: " + errText }, 500);
         }
 
         return json({ ok: true, message: "OTP sent" });
