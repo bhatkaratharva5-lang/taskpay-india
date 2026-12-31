@@ -323,3 +323,161 @@ async function sha256(str) {
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("");
 }
+
+      // 7. TELEGRAM BOT WEBHOOK (@TaskPayOfficialBot)
+      if (url.pathname === "/api/tg/webhook" && request.method === "POST") {
+        const update = await request.json();
+
+        const sendTG = (chatId, text, extra = {}) =>
+          fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/sendMessage`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              chat_id: chatId,
+              text,
+              parse_mode: "HTML",
+              ...extra,
+            }),
+          });
+
+        // A. HANDLE ADMIN BUTTON CLICKS (ACCEPT / DECLINE PAYOUT)
+        if (update.callback_query) {
+          const cb = update.callback_query;
+          const fromId = String(cb.from.id);
+          const data = cb.data || "";
+
+          if (fromId !== String(env.ADMIN_TG_ID)) {
+            await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/answerCallbackQuery`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ callback_query_id: cb.id, text: "Admin only!", show_alert: true }),
+            });
+            return json({ ok: true });
+          }
+
+          const [action, payoutId] = data.split(":");
+          const payout = await env.DB.prepare("SELECT * FROM payouts WHERE id = ?").bind(payoutId).first();
+
+          if (!payout || payout.status !== "PENDING") {
+            await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/answerCallbackQuery`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ callback_query_id: cb.id, text: "Already processed." }),
+            });
+            return json({ ok: true });
+          }
+
+          if (action === "pay_ok") {
+            await env.DB.prepare("UPDATE payouts SET status = 'PAID' WHERE id = ?").bind(payoutId).run();
+            await sendTG(payout.tg_id, `✅ <b>Payout Completed!</b>\n\nID: <code>${payoutId}</code>\nAmount: <b>₹${payout.amount}</b>\nUPI: <code>${payout.upi_id}</code>`);
+            await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/editMessageReplyMarkup`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ chat_id: cb.message.chat.id, message_id: cb.message.message_id, reply_markup: { inline_keyboard: [[{ text: "✅ MARKED PAID", callback_data: "done" }]] } }),
+            });
+          } else if (action === "pay_no") {
+            await env.DB.prepare("UPDATE payouts SET status = 'DECLINED' WHERE id = ?").bind(payoutId).run();
+            await env.DB.prepare("UPDATE users SET wallet_balance = wallet_balance + ? WHERE id = ?").bind(payout.amount, payout.user_id).run();
+            await sendTG(payout.tg_id, `❌ <b>Payout Declined & Refunded</b>\n\nID: <code>${payoutId}</code>\n₹${payout.amount} has been returned to your wallet.`);
+            await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/editMessageReplyMarkup`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ chat_id: cb.message.chat.id, message_id: cb.message.message_id, reply_markup: { inline_keyboard: [[{ text: "❌ DECLINED & REFUNDED", callback_data: "done" }]] } }),
+            });
+          }
+
+          return json({ ok: true });
+        }
+
+        const msg = update.message;
+        if (!msg) return json({ ok: true });
+        const chatId = msg.chat.id;
+        const tgId = String(msg.from.id);
+        const username = msg.from.username || "";
+        const text = (msg.text || msg.caption || "").trim();
+
+        // B. /start COMMAND
+        if (text.startsWith("/start")) {
+          await sendTG(
+            chatId,
+            `✨ <b>Welcome to TaskPay India Official Bot!</b>\n\n` +
+            `Complete verified microtasks and earn direct UPI rewards.\n\n` +
+            `<b>Commands:</b>\n` +
+            `• <code>/link your@email.com</code> — Link your website account\n` +
+            `• <code>/wallet</code> — Check your balance\n` +
+            `• <code>/tasks</code> — View live active tasks\n` +
+            `• Send screenshot with caption <code>/proof TASK_ID</code> to claim reward!`,
+            {
+              reply_markup: {
+                inline_keyboard: [[{ text: "🌐 Open TaskPay India", url: env.SITE_URL }]],
+              },
+            }
+          );
+          return json({ ok: true });
+        }
+
+        // C. /link email@example.com
+        if (text.startsWith("/link ")) {
+          const email = text.replace("/link ", "").trim().toLowerCase();
+          const user = await env.DB.prepare("SELECT * FROM users WHERE email = ?").bind(email).first();
+          if (!user) {
+            await sendTG(chatId, `❌ No account found for <b>${email}</b>. Please Sign Up on ${env.SITE_URL} first.`);
+            return json({ ok: true });
+          }
+          await env.DB.prepare("UPDATE users SET tg_id = ?, tg_username = ? WHERE email = ?").bind(tgId, username, email).run();
+          await sendTG(chatId, `✅ <b>Account Linked!</b>\n\nEmail: <code>${email}</code>\nTelegram ID: <code>${tgId}</code>\nWallet: <b>₹${user.wallet_balance || 0}</b>`);
+          return json({ ok: true });
+        }
+
+        // D. /wallet
+        if (text === "/wallet") {
+          const user = await env.DB.prepare("SELECT * FROM users WHERE tg_id = ?").bind(tgId).first();
+          if (!user) {
+            await sendTG(chatId, `⚠️ Link your account first using:\n<code>/link your@email.com</code>`);
+            return json({ ok: true });
+          }
+          await sendTG(chatId, `💰 <b>Your TaskPay Wallet</b>\n\nBalance: <b>₹${user.wallet_balance || 0}</b>\nTotal Earned: <b>₹${user.total_earned || 0}</b>\n\nWithdraw anytime at ${env.SITE_URL}`);
+          return json({ ok: true });
+        }
+
+        // E. /tasks
+        if (text === "/tasks") {
+          const { results } = await env.DB.prepare(
+            "SELECT * FROM tasks WHERE status = 'ACTIVE' AND used_slots < max_slots AND expires_at > ? ORDER BY created_at DESC LIMIT 5"
+          ).bind(Date.now()).all();
+          if (!results || results.length === 0) {
+            await sendTG(chatId, `📭 No active tasks right now. Join <b>@TaskPayIndia</b> for instant alerts!`);
+            return json({ ok: true });
+          }
+          const list = results.map((t) => `• <b>${t.title}</b> — ₹${t.reward}\n  ID: <code>${t.id}</code> | Slots left: ${t.max_slots - t.used_slots}`).join("\n\n");
+          await sendTG(chatId, `🚀 <b>Live Active Tasks</b>\n\n${list}\n\nSend screenshot with caption <code>/proof TASK_ID</code>`);
+          return json({ ok: true });
+        }
+
+        // F. SCREENSHOT PROOF SUBMISSION
+        if (msg.photo && text.startsWith("/proof ")) {
+          const taskId = text.replace("/proof ", "").trim();
+          const photo = msg.photo[msg.photo.length - 1];
+          const ssRes = await fetch(`${url.origin}/api/task/submit`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              task_id: taskId,
+              tg_id: tgId,
+              ss_file_unique_id: photo.file_unique_id,
+              ss_file_id: photo.file_id,
+              ip_address: "telegram",
+            }),
+          }).then((r) => r.json());
+
+          if (ssRes.ok) {
+            await sendTG(chatId, `🎉 <b>Proof Accepted!</b>\n\n<b>₹${ssRes.credited}</b> has been credited to your wallet for task <code>${taskId}</code>.`);
+          } else {
+            await sendTG(chatId, `⚠️ <b>Submission Failed:</b> ${ssRes.error || "Invalid task or duplicate screenshot."}`);
+          }
+          return json({ ok: true });
+        }
+
+        return json({ ok: true });
+      }
+      
