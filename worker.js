@@ -36,24 +36,31 @@ export default {
           .bind(email.toLowerCase(), code, expiresAt)
           .run();
 
-        if (env.RESEND_API_KEY) {
-          await fetch("https://api.resend.com/emails", {
-            method: "POST",
-            headers: {
-              Authorization: `Bearer ${env.RESEND_API_KEY}`,
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify({
-              from: "TaskPay India <noreply@yourdomain.com>",
-              to: email,
-              subject: "Your TaskPay India OTP Code",
-              html: `<h2>Your OTP: <b>${code}</b></h2><p>Valid for 10 minutes.</p>`,
-            }),
-          });
+                if (!env.RESEND_API_KEY) {
+          return json({ error: "Email service not configured (RESEND_API_KEY missing)" }, 500);
+        }
+
+        const emailRes = await fetch("https://api.resend.com/emails", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${env.RESEND_API_KEY}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            from: "TaskPay India <onboarding@resend.dev>",
+            to: email,
+            subject: "Your TaskPay India OTP Code",
+            html: `<h2>Your OTP: <b>${code}</b></h2><p>Valid for 10 minutes.</p>`,
+          }),
+        });
+
+        if (!emailRes.ok) {
+          const errText = await emailRes.text();
+          return json({ error: "Failed to send email: " + errText }, 500);
         }
 
         return json({ ok: true, message: "OTP sent" });
-      }
+
 
       // 2. VERIFY OTP & SIGN UP / SIGN IN
       if (url.pathname === "/api/auth/verify" && request.method === "POST") {
