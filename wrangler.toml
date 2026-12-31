@@ -1,0 +1,13 @@
+name = "taskpay-api"
+main = "_worker.js"
+compatibility_date = "2026-01-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "taskpay-db"
+database_id = "de88ee19-5491-46a1-a2f9-e1a7644123ab"
+
+[vars]
+ADMIN_TG_ID = "8644980176"
+CHANNEL_ID = "@TaskPayIndia"
+SITE_URL = "https://taskpay-india.pages.dev"
